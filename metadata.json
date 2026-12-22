@@ -1,0 +1,6 @@
+{
+  "name": "BriefReady",
+  "description": "The Adaptive Requirement Compiler — turn vague, multimodal project requests into structured, traceable, and editable project briefs.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,14 +1,17 @@
 import { GoogleGenAI } from '@google/genai';
 import { APP_CONFIG } from '../config.js';
 import {
-  detectKeyProviderHint,
-  getProviderDefinition,
+  classifyProviderError,
   getServerProviderKey,
   redactSecrets,
-  sanitizeApiKeyInput,
   validateProviderBaseUrl,
 } from './providerRegistry.js';
-import { resolveActiveAiConfig, type ResolvedAiConfig } from './settingsService.js';
+import { runConnectionTest } from './modelManager.js';
+import {
+  resolveActiveAiConfig,
+  resolveCredentialsForAction,
+  type ResolvedAiConfig,
+} from './settingsService.js';
 
 export type ContentBlock =
   | { type: 'text'; text: string }
@@ -105,81 +108,13 @@ function normalizeError(
   if (err instanceof LlmServiceError) {
     return new LlmServiceError(redactSecrets(err.message, activeKey), err.statusCode, err.code);
   }
-  const errObj = err as { status?: number; statusCode?: number; body?: unknown; error?: unknown };
-  const status = errObj?.status ?? errObj?.statusCode;
-  const rawMessage = err instanceof Error ? err.message : String(err);
-
-  // @google/genai SDK errors put the real upstream JSON payload in `err.body` / `err.error`
-  // while `err.message` contains an empty `httpMeta` placeholder.
-  let extracted = '';
-  if (errObj?.body !== undefined && errObj.body !== null) {
-    const bodyStr = typeof errObj.body === 'string' ? errObj.body : JSON.stringify(errObj.body);
-    extracted = extractUpstreamErrorMessage(bodyStr);
-  }
-  if ((!extracted || /httpMeta/i.test(extracted)) && errObj?.error !== undefined && errObj.error !== null) {
-    const found = extractErrorPayloadText(errObj.error);
-    if (found) extracted = found;
-  }
-  if (!extracted || /httpMeta/i.test(extracted)) {
-    extracted = extractUpstreamErrorMessage(rawMessage);
-  }
-  const sanitized = redactSecrets(extracted, activeKey);
-
-  if (/credit balance is too low|insufficient[_ ]quota|billing|payment required/i.test(sanitized)) {
-    return new LlmServiceError(
-      `${providerName} billing/credit issue: ${sanitized.slice(0, 260)}`,
-      402,
-      'BILLING_ERROR'
-    );
-  }
-  if (
-    status === 401 ||
-    status === 403 ||
-    /API_KEY_INVALID|API key not valid|PERMISSION_DENIED|invalid[_ ]api[_ ]key|invalid x-api-key|incorrect api key|authentication_error/i.test(
-      sanitized
-    )
-  ) {
-    const detail = sanitized && !/^HTTP\s*\d+$/i.test(sanitized) && !/httpMeta/i.test(sanitized)
-      ? ` (${sanitized.slice(0, 180)})`
-      : '';
-    return new LlmServiceError(
-      `${providerName} rejected your API key${detail}. Please double-check the key and provider in Settings.`,
-      401,
-      'INVALID_API_KEY'
-    );
-  }
-  if (
-    status === 429 ||
-    /RESOURCE_EXHAUSTED|rate limit|quota/i.test(sanitized)
-  ) {
-    return new LlmServiceError(
-      `${providerName} rate limit or quota reached: ${sanitized.slice(0, 220)}`,
-      429,
-      'RATE_LIMITED'
-    );
-  }
-  if (
-    status === 404 ||
-    /NOT_FOUND|model_not_found|does not exist|not found|not_found_error/i.test(sanitized)
-  ) {
-    return new LlmServiceError(
-      `Model "${model}" was not found or is unavailable on ${providerName}. Choose a different model in Settings.`,
-      404,
-      'MODEL_NOT_FOUND'
-    );
-  }
-  if (sanitized && !/httpMeta/i.test(sanitized)) {
-    return new LlmServiceError(
-      `${providerName}${status ? ` (HTTP ${status})` : ''}: ${sanitized.slice(0, 320)}`,
-      status && status >= 400 && status < 600 ? status : 502,
-      'UPSTREAM_ERROR'
-    );
-  }
-  return new LlmServiceError(
-    `${providerName} could not complete this request${status ? ` (HTTP ${status})` : ''}. Please verify your API key, model name, and billing status.`,
-    502,
-    'UPSTREAM_ERROR'
-  );
+  const classified = classifyProviderError({
+    err,
+    providerName,
+    model,
+    apiKey: activeKey,
+  });
+  return new LlmServiceError(classified.message, classified.httpStatus, classified.errorCode.toUpperCase());
 }
 
 async function withRetry<T>(
@@ -196,7 +131,7 @@ async function withRetry<T>(
     } catch (err) {
       lastError = err;
       const status = (err as { status?: number })?.status;
-      const retryable = status === 500 || status === 502 || status === 503 || status === 504;
+      const retryable = status === 500 || status === 502 || status === 504;
       if (!retryable || attempt === maxAttempts) break;
       await new Promise((r) => setTimeout(r, 550 * attempt));
     }
@@ -393,6 +328,23 @@ async function callAnthropic(options: {
     .trim();
 }
 
+function adaptInputForCapabilities(
+  input: string | ContentBlock[],
+  cfg: ResolvedAiConfig
+): string | ContentBlock[] {
+  if (typeof input === 'string') return input;
+  const visionKnownFalse = cfg.selectedModelCapabilities?.vision === false;
+  if (!visionKnownFalse) return input;
+  return input.map((block) =>
+    block.type === 'image'
+      ? {
+          type: 'text',
+          text: `[An image attachment was provided, but the currently selected model "${cfg.model}" does not support vision input. Choose a vision-capable model in Settings to analyze images directly.]`,
+        }
+      : block
+  );
+}
+
 async function requireActiveConfig(): Promise<ResolvedAiConfig & { apiKey: string }> {
   const cfg = await resolveActiveAiConfig();
   if (!cfg.apiKey) {
@@ -400,6 +352,13 @@ async function requireActiveConfig(): Promise<ResolvedAiConfig & { apiKey: strin
       'No AI provider is configured yet. Open Settings → AI & API Configuration to add your API key and connect a provider.',
       503,
       'MISSING_API_KEY'
+    );
+  }
+  if (!cfg.model || !cfg.model.trim()) {
+    throw new LlmServiceError(
+      `No model is selected for ${cfg.providerName}. Open Settings → AI & API Configuration, click Refresh Models, and select a verified available model.`,
+      400,
+      'MISSING_MODEL'
     );
   }
   return { ...cfg, apiKey: cfg.apiKey };
@@ -412,6 +371,7 @@ export async function generateStructuredJson<T>(options: {
   thinkingLevel?: 'minimal' | 'low' | 'medium' | 'high';
 }): Promise<T> {
   const cfg = await requireActiveConfig();
+  const adaptedInput = adaptInputForCapabilities(options.input, cfg);
 
   const responseText = await withRetry(
     async () => {
@@ -420,7 +380,7 @@ export async function generateStructuredJson<T>(options: {
         const interaction = await ai.interactions.create({
           model: cfg.model,
           system_instruction: options.systemInstruction,
-          input: options.input,
+          input: adaptedInput,
           store: false,
           generation_config: options.thinkingLevel
             ? { thinking_level: options.thinkingLevel }
@@ -444,7 +404,7 @@ export async function generateStructuredJson<T>(options: {
           apiKey: cfg.apiKey,
           model: cfg.model,
           systemInstruction: options.systemInstruction,
-          input: options.input,
+          input: adaptedInput,
           jsonMode: true,
           jsonSchema: options.jsonSchema,
         });
@@ -456,7 +416,7 @@ export async function generateStructuredJson<T>(options: {
         model: cfg.model,
         providerName: cfg.providerName,
         systemInstruction: options.systemInstruction,
-        input: options.input,
+        input: adaptedInput,
         jsonMode: true,
         jsonSchema: options.jsonSchema,
       });
@@ -491,6 +451,7 @@ export async function generateText(options: {
   thinkingLevel?: 'minimal' | 'low' | 'medium' | 'high';
 }): Promise<string> {
   const cfg = await requireActiveConfig();
+  const adaptedInput = adaptInputForCapabilities(options.input, cfg);
 
   const output = await withRetry(
     async () => {
@@ -499,7 +460,7 @@ export async function generateText(options: {
         const interaction = await ai.interactions.create({
           model: cfg.model,
           system_instruction: options.systemInstruction,
-          input: options.input,
+          input: adaptedInput,
           store: false,
           generation_config: options.thinkingLevel
             ? { thinking_level: options.thinkingLevel }
@@ -513,7 +474,7 @@ export async function generateText(options: {
           apiKey: cfg.apiKey,
           model: cfg.model,
           systemInstruction: options.systemInstruction,
-          input: options.input,
+          input: adaptedInput,
           jsonMode: false,
         });
       }
@@ -524,7 +485,7 @@ export async function generateText(options: {
         model: cfg.model,
         providerName: cfg.providerName,
         systemInstruction: options.systemInstruction,
-        input: options.input,
+        input: adaptedInput,
         jsonMode: false,
       });
     },
@@ -593,123 +554,19 @@ export async function testAiConnection(input: {
   model: string;
   baseUrl?: string;
   apiKey?: string;
-}): Promise<{
-  ok: boolean;
-  message: string;
-  providerName: string;
-  model: string;
-  testedAt: string;
-}> {
-  const testedAt = new Date().toISOString();
-  const def = getProviderDefinition(input.providerId);
-  if (!def) {
-    return {
-      ok: false,
-      message: 'Selected AI provider is not supported.',
-      providerName: input.providerId,
-      model: input.model,
-      testedAt,
-    };
-  }
-
-  const trimmedModel = input.model.trim();
-  if (!trimmedModel) {
-    return {
-      ok: false,
-      message: 'Please select or enter a model name before testing.',
-      providerName: def.name,
-      model: '',
-      testedAt,
-    };
-  }
-
-  const active = await resolveActiveAiConfig();
-  const suppliedKey = typeof input.apiKey === 'string' ? sanitizeApiKeyInput(input.apiKey) : '';
-  const apiKeyToUse =
-    suppliedKey ||
-    (active.providerId === def.id ? active.apiKey : null) ||
-    getServerProviderKey(def.id);
-
-  if (!apiKeyToUse) {
-    return {
-      ok: false,
-      message: `No API key found for ${def.name}. Enter your API key and try testing again.`,
-      providerName: def.name,
-      model: trimmedModel,
-      testedAt,
-    };
-  }
-
-  const mismatchHint = detectKeyProviderHint(def.id, apiKeyToUse);
-  if (mismatchHint) {
-    return {
-      ok: false,
-      message: mismatchHint,
-      providerName: def.name,
-      model: trimmedModel,
-      testedAt,
-    };
-  }
-
-  const baseUrl = def.requiresBaseUrl ? (input.baseUrl || def.defaultBaseUrl).trim() : def.defaultBaseUrl;
-
-  try {
-    let reply = '';
-    if (def.id === 'gemini') {
-      const ai = createGeminiClient(apiKeyToUse);
-      const interaction = await ai.interactions.create({
-        model: trimmedModel,
-        input: 'Reply with exactly the word OK.',
-        store: false,
-      });
-      reply = interaction.output_text ?? '';
-    } else if (def.id === 'anthropic') {
-      reply = await callAnthropic({
-        apiKey: apiKeyToUse,
-        model: trimmedModel,
-        systemInstruction: 'Respond concisely.',
-        input: 'Reply with exactly the word OK.',
-        jsonMode: false,
-        maxTokens: 16,
-      });
-    } else {
-      reply = await callOpenAiCompatible({
-        baseUrl: baseUrl || 'https://api.openai.com/v1',
-        apiKey: apiKeyToUse,
-        model: trimmedModel,
-        providerName: def.name,
-        systemInstruction: 'Respond concisely.',
-        input: 'Reply with exactly the word OK.',
-        jsonMode: false,
-        maxTokens: 16,
-      });
-    }
-
-    if (!reply.trim()) {
-      return {
-        ok: false,
-        message: `${def.name} responded, but returned empty output for model "${trimmedModel}".`,
-        providerName: def.name,
-        model: trimmedModel,
-        testedAt,
-      };
-    }
-
-    return {
-      ok: true,
-      message: `Connected to ${def.name} using "${trimmedModel}". Credentials and model availability verified.`,
-      providerName: def.name,
-      model: trimmedModel,
-      testedAt,
-    };
-  } catch (err) {
-    const normalized = normalizeError(err, def.name, trimmedModel, apiKeyToUse);
-    return {
-      ok: false,
-      message: normalized.message,
-      providerName: def.name,
-      model: trimmedModel,
-      testedAt,
-    };
-  }
+}) {
+  const creds = await resolveCredentialsForAction({
+    providerId: input.providerId,
+    apiKey: input.apiKey,
+    baseUrl: input.baseUrl,
+  });
+  const existingModel = creds.existingModels.find((m) => m.id === input.model.trim());
+  const result = await runConnectionTest({
+    providerId: input.providerId,
+    apiKey: creds.apiKey,
+    baseUrl: creds.baseUrl,
+    model: input.model,
+    existingModel,
+  });
+  return { result, usingSavedCredentials: creds.usingSavedCredentials };
 }

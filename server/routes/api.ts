@@ -35,11 +35,15 @@ import {
 } from '../services/llmService.js';
 import {
   getAiSettingsPayload,
+  persistDiscoveryResult,
+  persistVerifiedModel,
   recordAiTestResult,
   removeSavedAiKey,
   resolveActiveAiConfig,
+  resolveCredentialsForAction,
   saveAiSettingsConfiguration,
 } from '../services/settingsService.js';
+import { discoverAndVerifyModels, verifySingleModel } from '../services/modelManager.js';
 import {
   AdditionalQuestionsSchema,
   ChatbotTurnSchema,
@@ -712,18 +716,113 @@ apiRouter.put('/settings/ai', async (req, res) => {
       model?: string;
       baseUrl?: string;
       apiKey?: string;
-      testResult?: { status: 'ok' | 'error'; message: string; testedAt: string };
+      discoveredModels?: unknown;
+      discoveryMeta?: {
+        status: 'ok' | 'error';
+        message: string;
+        checkedAt: string;
+        errorCode?: string;
+      };
+      testResult?: {
+        status: 'ok' | 'error';
+        errorCode?: string;
+        modelStatus?: string;
+        message: string;
+        testedAt: string;
+      };
     };
     const payload = await saveAiSettingsConfiguration({
       providerId: typeof body.providerId === 'string' ? body.providerId : '',
       model: typeof body.model === 'string' ? body.model : '',
       baseUrl: typeof body.baseUrl === 'string' ? body.baseUrl : '',
       apiKey: typeof body.apiKey === 'string' ? body.apiKey : '',
-      testResult: body.testResult,
+      discoveredModels: Array.isArray(body.discoveredModels)
+        ? (body.discoveredModels as Parameters<typeof saveAiSettingsConfiguration>[0]['discoveredModels'])
+        : undefined,
+      discoveryMeta: body.discoveryMeta
+        ? (body.discoveryMeta as Parameters<typeof saveAiSettingsConfiguration>[0]['discoveryMeta'])
+        : undefined,
+      testResult: body.testResult
+        ? (body.testResult as Parameters<typeof saveAiSettingsConfiguration>[0]['testResult'])
+        : undefined,
     });
     res.json(payload);
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid AI configuration.' });
+  }
+});
+
+apiRouter.post('/settings/ai/models/refresh', async (req, res) => {
+  try {
+    const body = (req.body || {}) as {
+      providerId?: string;
+      baseUrl?: string;
+      apiKey?: string;
+      selectedModel?: string;
+      maxProbes?: number;
+    };
+    const providerId = typeof body.providerId === 'string' ? body.providerId : '';
+    const creds = await resolveCredentialsForAction({
+      providerId,
+      apiKey: typeof body.apiKey === 'string' ? body.apiKey : undefined,
+      baseUrl: typeof body.baseUrl === 'string' ? body.baseUrl : undefined,
+    });
+
+    const result = await discoverAndVerifyModels({
+      providerId,
+      apiKey: creds.apiKey,
+      baseUrl: creds.baseUrl,
+      selectedModel: typeof body.selectedModel === 'string' ? body.selectedModel : '',
+      maxProbes: typeof body.maxProbes === 'number' ? body.maxProbes : 5,
+    });
+
+    if (creds.usingSavedCredentials) {
+      await persistDiscoveryResult(result);
+    }
+
+    res.json(result);
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+apiRouter.post('/settings/ai/models/verify', async (req, res) => {
+  try {
+    const body = (req.body || {}) as {
+      providerId?: string;
+      modelId?: string;
+      baseUrl?: string;
+      apiKey?: string;
+    };
+    const providerId = typeof body.providerId === 'string' ? body.providerId : '';
+    const modelId = typeof body.modelId === 'string' ? body.modelId.trim() : '';
+    if (!modelId || modelId.length > 160) {
+      res.status(400).json({ error: 'Please provide a valid model identifier to verify.' });
+      return;
+    }
+
+    const creds = await resolveCredentialsForAction({
+      providerId,
+      apiKey: typeof body.apiKey === 'string' ? body.apiKey : undefined,
+      baseUrl: typeof body.baseUrl === 'string' ? body.baseUrl : undefined,
+    });
+    const existingModel = creds.existingModels.find((m) => m.id === modelId);
+
+    const result = await verifySingleModel({
+      providerId,
+      apiKey: creds.apiKey,
+      baseUrl: creds.baseUrl,
+      modelId,
+      existingModel,
+    });
+
+    if (creds.usingSavedCredentials) {
+      await persistVerifiedModel(result);
+    }
+
+    res.json(result);
+  } catch (err) {
+    sendError(res, err);
   }
 });
 
@@ -735,7 +834,7 @@ apiRouter.post('/settings/ai/test', async (req, res) => {
       baseUrl?: string;
       apiKey?: string;
     };
-    const result = await testAiConnection({
+    const { result, usingSavedCredentials } = await testAiConnection({
       providerId: typeof body.providerId === 'string' ? body.providerId : '',
       model: typeof body.model === 'string' ? body.model : '',
       baseUrl: typeof body.baseUrl === 'string' ? body.baseUrl : '',
@@ -743,8 +842,8 @@ apiRouter.post('/settings/ai/test', async (req, res) => {
     });
 
     const active = await resolveActiveAiConfig();
-    if (!body.apiKey?.trim() && active.providerId === body.providerId) {
-      await recordAiTestResult(result.ok ? 'ok' : 'error', result.message, result.testedAt);
+    if (usingSavedCredentials && active.providerId === body.providerId) {
+      await recordAiTestResult(result);
     }
 
     res.json(result);

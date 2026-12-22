@@ -4,7 +4,7 @@ export const APP_CONFIG = {
   port: Number(process.env.PORT || 3000),
   nodeEnv: process.env.NODE_ENV || 'development',
   // Server-only provider configuration — never exposed to client bundles
-  geminiModel: process.env.GEMINI_MODEL || 'gemini-helium',
+  geminiModel: process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
   geminiTranscribeModel: process.env.GEMINI_TRANSCRIBE_MODEL || 'gemini-3.5-transcribe',
   dataDir: path.resolve(process.cwd(), 'data'),
   dbPath: path.resolve(process.cwd(), 'data', 'briefready.sqlite'),

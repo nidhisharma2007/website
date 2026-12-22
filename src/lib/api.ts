@@ -3,6 +3,12 @@ import type {
   AiSettingsStatus,
   ChatAttachmentRef,
   ClarificationQuestion,
+  ConnectionErrorCode,
+  ConnectionTestResult,
+  DiscoveredModel,
+  ModelAvailabilityStatus,
+  ModelDiscoveryResult,
+  ModelVerifyResult,
   ProjectSource,
   ProjectState,
   ProjectSummaryRow,
@@ -295,7 +301,20 @@ export const api = {
     model: string;
     baseUrl?: string;
     apiKey?: string;
-    testResult?: { status: 'ok' | 'error'; message: string; testedAt: string };
+    discoveredModels?: DiscoveredModel[];
+    discoveryMeta?: {
+      status: 'ok' | 'error';
+      message: string;
+      checkedAt: string;
+      errorCode?: ConnectionErrorCode;
+    };
+    testResult?: {
+      status: 'ok' | 'error';
+      errorCode?: ConnectionErrorCode;
+      modelStatus?: ModelAvailabilityStatus;
+      message: string;
+      testedAt: string;
+    };
   }): Promise<{
     providers: AiProviderDefinition[];
     status: AiSettingsStatus;
@@ -307,18 +326,39 @@ export const api = {
     });
   },
 
+  refreshAiModels(payload: {
+    providerId: string;
+    baseUrl?: string;
+    apiKey?: string;
+    selectedModel?: string;
+    maxProbes?: number;
+  }): Promise<ModelDiscoveryResult> {
+    return requestJson('/api/settings/ai/models/refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  verifyAiModel(payload: {
+    providerId: string;
+    modelId: string;
+    baseUrl?: string;
+    apiKey?: string;
+  }): Promise<ModelVerifyResult> {
+    return requestJson('/api/settings/ai/models/verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  },
+
   testAiConnection(payload: {
     providerId: string;
     model: string;
     baseUrl?: string;
     apiKey?: string;
-  }): Promise<{
-    ok: boolean;
-    message: string;
-    providerName: string;
-    model: string;
-    testedAt: string;
-  }> {
+  }): Promise<ConnectionTestResult> {
     return requestJson('/api/settings/ai/test', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

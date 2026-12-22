@@ -342,9 +342,17 @@ export function OverviewLanding({
                         BriefReady Conversation
                       </p>
                       <p className="text-[12px] text-slate-400 truncate">
-                        {aiStatus?.configured
-                          ? `Connected · ${aiStatus.providerName}`
-                          : 'Configure AI provider in Settings when ready'}
+                        {!aiStatus?.configured
+                          ? 'Configure AI provider in Settings when ready'
+                          : aiStatus.selectedModelStatus === 'available'
+                            ? `Verified · ${aiStatus.providerName} (${aiStatus.selectedModelDisplayName || aiStatus.model})`
+                            : aiStatus.selectedModelStatus === 'unavailable'
+                              ? `Model unavailable · Check Settings`
+                              : aiStatus.selectedModelStatus === 'access_restricted'
+                                ? `Access restricted · Check Settings`
+                                : aiStatus.selectedModelStatus === 'connection_failed'
+                                  ? `Connection failed · Check Settings`
+                                  : `Verification required · ${aiStatus.providerName}`}
                       </p>
                     </div>
                   </div>

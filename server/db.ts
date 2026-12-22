@@ -69,9 +69,15 @@ async function getDb(): Promise<Database> {
           last_test_status TEXT NOT NULL DEFAULT 'untested',
           last_test_message TEXT,
           last_tested_at TEXT,
+          verification_json TEXT,
           updated_at TEXT NOT NULL
         );
       `);
+      try {
+        db.run('ALTER TABLE ai_settings ADD COLUMN verification_json TEXT;');
+      } catch {
+        // Column already exists on upgraded databases
+      }
       persistDatabase(db);
       dbInstance = db;
       return db;
@@ -337,6 +343,7 @@ export interface StoredAiSettingsRow {
   lastTestStatus: 'untested' | 'ok' | 'error';
   lastTestMessage: string | null;
   lastTestedAt: string | null;
+  verificationJson: string | null;
   updatedAt: string;
 }
 
@@ -346,7 +353,7 @@ export async function getStoredAiSettings(scopeId = DEFAULT_SETTINGS_ID): Promis
   const db = await getDb();
   const stmt = db.prepare(
     `SELECT id, provider_id, model, base_url, encrypted_api_key, key_iv, key_tag, masked_key,
-            last_test_status, last_test_message, last_tested_at, updated_at
+            last_test_status, last_test_message, last_tested_at, verification_json, updated_at
      FROM ai_settings WHERE id = ?`
   );
   stmt.bind([scopeId]);
@@ -356,7 +363,7 @@ export async function getStoredAiSettings(scopeId = DEFAULT_SETTINGS_ID): Promis
     row = {
       id: raw.id || scopeId,
       providerId: raw.provider_id || 'gemini',
-      model: raw.model || 'gemini-helium',
+      model: raw.model || '',
       baseUrl: raw.base_url || '',
       encryptedApiKey: raw.encrypted_api_key ?? null,
       keyIv: raw.key_iv ?? null,
@@ -368,6 +375,7 @@ export async function getStoredAiSettings(scopeId = DEFAULT_SETTINGS_ID): Promis
           : 'untested',
       lastTestMessage: raw.last_test_message ?? null,
       lastTestedAt: raw.last_tested_at ?? null,
+      verificationJson: raw.verification_json ?? null,
       updatedAt: raw.updated_at || new Date().toISOString(),
     };
   }
@@ -387,6 +395,7 @@ export async function saveStoredAiSettings(
     lastTestStatus?: 'untested' | 'ok' | 'error';
     lastTestMessage?: string | null;
     lastTestedAt?: string | null;
+    verificationJson?: string | null;
   },
   scopeId = DEFAULT_SETTINGS_ID
 ): Promise<void> {
@@ -395,8 +404,8 @@ export async function saveStoredAiSettings(
   const stmt = db.prepare(`
     INSERT INTO ai_settings (
       id, provider_id, model, base_url, encrypted_api_key, key_iv, key_tag, masked_key,
-      last_test_status, last_test_message, last_tested_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      last_test_status, last_test_message, last_tested_at, verification_json, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       provider_id = excluded.provider_id,
       model = excluded.model,
@@ -408,6 +417,7 @@ export async function saveStoredAiSettings(
       last_test_status = excluded.last_test_status,
       last_test_message = excluded.last_test_message,
       last_tested_at = excluded.last_tested_at,
+      verification_json = excluded.verification_json,
       updated_at = excluded.updated_at
   `);
   stmt.run([
@@ -422,6 +432,7 @@ export async function saveStoredAiSettings(
     input.lastTestStatus ?? 'untested',
     input.lastTestMessage ?? null,
     input.lastTestedAt ?? null,
+    input.verificationJson ?? null,
     now,
   ]);
   stmt.free();
@@ -436,9 +447,11 @@ export async function clearStoredAiKey(scopeId = DEFAULT_SETTINGS_ID): Promise<v
         key_iv = NULL,
         key_tag = NULL,
         masked_key = NULL,
+        model = '',
         last_test_status = 'untested',
         last_test_message = NULL,
         last_tested_at = NULL,
+        verification_json = NULL,
         updated_at = ?
     WHERE id = ?
   `);
@@ -451,18 +464,47 @@ export async function updateAiSettingsTestResult(
   status: 'ok' | 'error',
   message: string,
   testedAt: string,
+  verificationJson?: string | null,
+  scopeId = DEFAULT_SETTINGS_ID
+): Promise<void> {
+  const db = await getDb();
+  const stmt = db.prepare(
+    verificationJson !== undefined
+      ? `UPDATE ai_settings
+         SET last_test_status = ?,
+             last_test_message = ?,
+             last_tested_at = ?,
+             verification_json = ?,
+             updated_at = ?
+         WHERE id = ?`
+      : `UPDATE ai_settings
+         SET last_test_status = ?,
+             last_test_message = ?,
+             last_tested_at = ?,
+             updated_at = ?
+         WHERE id = ?`
+  );
+  if (verificationJson !== undefined) {
+    stmt.run([status, message, testedAt, verificationJson, testedAt, scopeId]);
+  } else {
+    stmt.run([status, message, testedAt, testedAt, scopeId]);
+  }
+  stmt.free();
+  persistDatabase(db);
+}
+
+export async function updateAiVerificationJson(
+  verificationJson: string,
   scopeId = DEFAULT_SETTINGS_ID
 ): Promise<void> {
   const db = await getDb();
   const stmt = db.prepare(`
     UPDATE ai_settings
-    SET last_test_status = ?,
-        last_test_message = ?,
-        last_tested_at = ?,
+    SET verification_json = ?,
         updated_at = ?
     WHERE id = ?
   `);
-  stmt.run([status, message, testedAt, testedAt, scopeId]);
+  stmt.run([verificationJson, new Date().toISOString(), scopeId]);
   stmt.free();
   persistDatabase(db);
 }

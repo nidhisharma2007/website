@@ -265,23 +265,83 @@ export interface ProjectState {
 
 export type AiProviderId = 'gemini' | 'openai' | 'anthropic' | 'compatible';
 
-export interface AiModelOption {
+export type ModelAvailabilityStatus =
+  | 'available'
+  | 'unavailable'
+  | 'access_restricted'
+  | 'connection_failed'
+  | 'verification_required';
+
+export type ConnectionErrorCode =
+  | 'ok'
+  | 'invalid_api_key'
+  | 'insufficient_permissions'
+  | 'model_unavailable'
+  | 'provider_api_error'
+  | 'rate_limit'
+  | 'network_error'
+  | 'missing_api_key'
+  | 'key_mismatch'
+  | 'invalid_base_url';
+
+export interface ModelCapabilityInfo {
+  text: boolean;
+  vision: boolean;
+  audio: boolean;
+  documents: 'native_pdf' | 'extracted_text' | 'none';
+  structuredJson: boolean;
+  thinking: boolean;
+  contextWindow: number | null;
+  outputLimit: number | null;
+  capabilitySource: 'provider_metadata' | 'verified_spec' | 'unconfirmed';
+}
+
+export interface DiscoveredModel {
   id: string;
-  label: string;
-  supportsVision: boolean;
-  supportsAudio: boolean;
+  displayName: string;
+  description: string;
+  providerId: AiProviderId;
+  availability: ModelAvailabilityStatus;
+  statusLabel: string;
+  statusReason: string;
+  isSelectable: boolean;
+  isSuitableForBriefReady: boolean;
+  suitabilityNote: string;
+  requiredOperationVerified: boolean;
+  capabilities: ModelCapabilityInfo;
+  lastVerifiedAt: string | null;
+  verificationMethod: 'api_probe' | 'discovery_only' | 'filtered_out';
+  errorCode?: ConnectionErrorCode;
+}
+
+export interface ModalityRoutingStatus {
+  text: { supported: boolean; label: string; detail: string };
+  vision: { supported: boolean; label: string; detail: string };
+  audio: {
+    supported: boolean;
+    mode: 'native_model' | 'gemini_transcription_service' | 'unavailable';
+    label: string;
+    detail: string;
+  };
+  documents: {
+    supported: boolean;
+    mode: 'native_and_extracted' | 'extracted_text';
+    label: string;
+    detail: string;
+  };
 }
 
 export interface AiProviderDefinition {
   id: AiProviderId;
   name: string;
   description: string;
-  models: AiModelOption[];
   allowCustomModel: boolean;
   requiresBaseUrl: boolean;
   defaultBaseUrl: string;
   keyHint: string;
   isConfiguredViaServerEnv: boolean;
+  discoverySupported: boolean;
+  documentationNote: string;
 }
 
 export interface AiSettingsStatus {
@@ -290,12 +350,65 @@ export interface AiSettingsStatus {
   providerId: AiProviderId;
   providerName: string;
   model: string;
+  selectedModelDisplayName: string | null;
+  selectedModelStatus: ModelAvailabilityStatus;
+  selectedModelReason: string | null;
+  selectedModelCapabilities: ModelCapabilityInfo | null;
+  selectedModelUnavailableWarning: string | null;
   baseUrl: string;
   maskedKey: string | null;
   hasSavedKey: boolean;
   lastTestStatus: 'untested' | 'ok' | 'error';
+  lastTestErrorCode: ConnectionErrorCode | null;
   lastTestMessage: string | null;
   lastTestedAt: string | null;
+  lastDiscoveryAt: string | null;
+  lastDiscoveryStatus: 'never' | 'ok' | 'error';
+  lastDiscoveryMessage: string | null;
+  lastDiscoveryErrorCode: ConnectionErrorCode | null;
+  verifiedModelCount: number;
+  discoveredModels: DiscoveredModel[];
+  modalitySupport: ModalityRoutingStatus;
   needsReentry: boolean;
 }
+
+export interface ModelDiscoveryResult {
+  ok: boolean;
+  providerId: AiProviderId;
+  providerName: string;
+  errorCode: ConnectionErrorCode;
+  message: string;
+  checkedAt: string;
+  models: DiscoveredModel[];
+  selectedModel: string;
+  selectedModelStatus: ModelAvailabilityStatus;
+  selectedModelWarning: string | null;
+  verifiedCount: number;
+  unverifiedCount: number;
+  unavailableCount: number;
+  modalitySupport: ModalityRoutingStatus;
+}
+
+export interface ModelVerifyResult {
+  ok: boolean;
+  errorCode: ConnectionErrorCode;
+  message: string;
+  checkedAt: string;
+  model: DiscoveredModel;
+  modalitySupport: ModalityRoutingStatus;
+}
+
+export interface ConnectionTestResult {
+  ok: boolean;
+  errorCode: ConnectionErrorCode;
+  statusLabel: string;
+  message: string;
+  providerName: string;
+  model: string;
+  modelStatus: ModelAvailabilityStatus;
+  testedAt: string;
+  capabilities: ModelCapabilityInfo | null;
+  modalitySupport: ModalityRoutingStatus;
+}
+
 

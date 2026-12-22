@@ -581,17 +581,30 @@ export default function App() {
               type="button"
               onClick={() => setIsSettingsOpen(true)}
               className={`hidden md:inline-flex items-center px-3 py-1 rounded-full border text-[12px] font-semibold whitespace-nowrap transition-colors ${
-                aiStatus?.configured
+                aiStatus?.configured && aiStatus.selectedModelStatus === 'available'
                   ? 'bg-[#ECFDF5] border-[#A7F3D0] text-[#047857] hover:bg-[#D1FAE5]'
-                  : 'bg-[#FFFBEB] border-[#FDE68A] text-[#92400E] hover:bg-[#FEF3C7]'
+                  : aiStatus?.configured &&
+                      (aiStatus.selectedModelStatus === 'unavailable' ||
+                        aiStatus.selectedModelStatus === 'access_restricted' ||
+                        aiStatus.selectedModelStatus === 'connection_failed')
+                    ? 'bg-[#FEF2F2] border-[#FECACA] text-[#B91C1C] hover:bg-[#FEE2E2]'
+                    : 'bg-[#FFFBEB] border-[#FDE68A] text-[#92400E] hover:bg-[#FEF3C7]'
               }`}
               title="Open AI & API Configuration"
             >
               {aiStatus === null
                 ? 'Checking AI...'
-                : aiStatus.configured
-                  ? aiStatus.providerName
-                  : 'AI Setup'}
+                : !aiStatus.configured
+                  ? 'AI Setup'
+                  : aiStatus.selectedModelStatus === 'available'
+                    ? aiStatus.providerName
+                    : aiStatus.selectedModelStatus === 'unavailable'
+                      ? 'Model unavailable'
+                      : aiStatus.selectedModelStatus === 'access_restricted'
+                        ? 'Access restricted'
+                        : aiStatus.selectedModelStatus === 'connection_failed'
+                          ? 'Connection failed'
+                          : `Verify · ${aiStatus.providerName}`}
             </button>
 
             <button
